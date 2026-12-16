@@ -9,7 +9,6 @@ Device tree for building OrangeFox Recovery **R12.0** (`fox_16.0`) tailored for 
 - **Display Color Fix**: Set `TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888` in `BoardConfig.mk` (matches PixelOS 17 `ro.minui.pixel_format=RGBX_8888` and avoids red/blue channel swaps in `fox_16.0` DRM UI).
 - **Boot Cmdline & Language**: Added `androidboot.super_partition=system` and set default language to `en`.
 - **Decryption & Format Data**: Uses Keymaster 4.1 (`wrappedkey_v0`, FBE v2, metadata encryption), `OF_USE_DMCTL := 1`, and `OF_USE_LZMA_COMPRESSION := 1`.
-- **Build Pin**: Keeps `local_manifests/davinci.xml` pinning `external/util-linux` at `d76cbf8f` to avoid duplicate `libblkid` module conflicts.
 
 ## Push to GitHub and Build via GitHub Actions
 

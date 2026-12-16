@@ -153,7 +153,7 @@ jobs:
       - name: Sync OrangeFox fox_16.0 manifest
         run: |
           set -euo pipefail
-          mkdir -p "$BUILD_DIR/orangefox/.repo/local_manifests"
+          mkdir -p "$BUILD_DIR/orangefox"
           cd "$BUILD_DIR/orangefox"
 
           git config --global user.name "OrangeFox Builder"
@@ -161,7 +161,6 @@ jobs:
           git config --global color.ui false
 
           repo init --depth=1 -u https://gitlab.com/OrangeFox/Manifest.git -b fox_16.0
-          cp "$GITHUB_WORKSPACE/local_manifests/davinci.xml" .repo/local_manifests/davinci.xml
 
           attempt=1
           max_attempts=4
