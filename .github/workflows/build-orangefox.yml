@@ -75,14 +75,31 @@ jobs:
       - name: Configure zram and swap for Soong
         run: |
           set -euo pipefail
-          # Best-effort 12 GB zstd zram
-          if sudo modprobe zram 2>/dev/null; then
+          sudo modprobe zram 2>/dev/null || true
+          zdev=""
+
+          # Prefer allocating a dedicated 12G zram device via zramctl (uses hot_add if zram0 is busy)
+          if command -v zramctl >/dev/null 2>&1; then
+            zdev=$(sudo zramctl --find --size 12G --algorithm zstd 2>/dev/null || sudo zramctl --find --size 12G 2>/dev/null || true)
+          fi
+
+          # Fallback: release and reset existing /dev/zram0 if zramctl --find did not allocate one
+          if [ -z "$zdev" ] && [ -b /dev/zram0 ]; then
+            sudo swapoff /dev/zram0 2>/dev/null || true
+            echo 1 | sudo tee /sys/block/zram0/reset >/dev/null
             if [ -e /sys/block/zram0/comp_algorithm ]; then
               echo zstd | sudo tee /sys/block/zram0/comp_algorithm >/dev/null || true
             fi
-            echo 12G | sudo tee /sys/block/zram0/disksize >/dev/null || true
-            sudo mkswap /dev/zram0 >/dev/null 2>&1 || true
-            sudo swapon -p 100 /dev/zram0 2>/dev/null || true
+            echo 12G | sudo tee /sys/block/zram0/disksize >/dev/null
+            zdev="/dev/zram0"
+          fi
+
+          if [ -n "$zdev" ]; then
+            echo "Activating 12G zram device: $zdev"
+            sudo mkswap "$zdev"
+            sudo swapon -p 100 "$zdev"
+          else
+            echo "WARNING: Failed to configure a 12G zram device!"
           fi
 
           # Choose non-build filesystem for swapfile when /mnt is a separate mount
@@ -100,20 +117,15 @@ jobs:
           swap_gb=0
           if [ "$swap_dir" != "/" ] || mountpoint -q /mnt 2>/dev/null; then
             if [ "$swap_dir" = "/mnt" ] || [[ "$BUILD_DIR" == /mnt* ]]; then
-              # Swap on separate filesystem from BUILD_DIR
-              if [ "$avail_gb" -ge 28 ]; then
-                swap_gb=24
-              elif [ "$avail_gb" -ge 18 ]; then
+              if [ "$avail_gb" -ge 18 ]; then
                 swap_gb=16
               fi
             fi
           fi
 
           if [ "$swap_gb" -eq 0 ]; then
-            # Same filesystem or fallback: reserve at least 85 GB for sync+out
-            if [ "$avail_gb" -ge 115 ]; then
-              swap_gb=24
-            elif [ "$avail_gb" -ge 105 ]; then
+            # Cap disk swapfile at 16G (same as Run #2) to preserve ~34G free disk for out/
+            if [ "$avail_gb" -ge 105 ]; then
               swap_gb=16
             elif [ "$avail_gb" -ge 95 ]; then
               swap_gb=12
@@ -133,6 +145,7 @@ jobs:
 
           free -h
           swapon --show || true
+          zramctl || true
 
       - name: Install build dependencies and repo tool
         run: |
@@ -203,7 +216,7 @@ jobs:
 
           source build/envsetup.sh
           lunch twrp_davinci-bp2a-eng
-          m recoveryimage
+          m -j2 recoveryimage
 
       - name: Collect and verify build outputs
         run: |
