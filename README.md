@@ -50,3 +50,9 @@ Once decryption, EROFS mounts, touch, and colors are verified:
 ```bash
 fastboot flash recovery OrangeFox-R12.0_PixelOS17-Unofficial-davinci.img
 ```
+
+## Credits
+
+- PixelOS 17 adaptation and GitHub Actions workflow: By Gemini 4
+- Upstream `fox_16.0` device tree: [20032773/ofox_device_xiaomi_davinci](https://github.com/20032773/ofox_device_xiaomi_davinci) (`minatok20`)
+- OrangeFox Recovery Project (`fox_16.0`)
