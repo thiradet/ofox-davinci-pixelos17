@@ -11,7 +11,7 @@ on:
       maintainer:
         description: "Maintainer name (OF_MAINTAINER)"
         required: true
-        default: "ambnk with Gemini 4 Neon"
+        default: "minatok20"
         type: string
       publish_release:
         description: "Publish artifacts as a GitHub Release"
