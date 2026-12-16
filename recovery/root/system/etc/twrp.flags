@@ -1,0 +1,45 @@
+# Android fstab file.
+# The filesystem that contains the filesystem checker binary (typically /system) cannot
+# specify MF_CHECK, and must come before any filesystems that do specify MF_CHECK
+# NOTE: /data 故意不寫在這裡，讓 recovery.fstab 的掛載選項 (含 inlinecrypt) 生效。
+#       這裡的 /data 會蓋掉 fstab 設定，導致 wrapped key 解密失敗。
+# NOTE: system/system_ext/product/vendor/odm 是 retrofit 動態分區 (沒有 super 分區)。
+#       OrangeFox 的 logical 處理只認 super，會把它們從清單移除；開機時 init 已建好 /dev/block/mapper/*，
+#       所以這裡直接指定 mapper 路徑。
+#       不要在這裡寫 by-name/system 這類原始路徑，那裡是 super metadata，無法掛載。
+
+
+# mount point  fstype device                             device2              flags
+/boot          emmc    /dev/block/bootdevice/by-name/boot
+/dtbo          emmc    /dev/block/bootdevice/by-name/dtbo                        flags=backup=1;display="Dtbo";flashimg=1
+/cache         ext4    /dev/block/bootdevice/by-name/cache
+/system_root   ext4    /dev/block/mapper/system                                  flags=display="System";backup=0
+/system_root   erofs   /dev/block/mapper/system                                  flags=display="System";backup=0
+/system_ext    ext4    /dev/block/mapper/system_ext                              flags=display="System_ext";backup=0
+/system_ext    erofs   /dev/block/mapper/system_ext                              flags=display="System_ext";backup=0
+/product       ext4    /dev/block/mapper/product                                 flags=display="Product";backup=0
+/product       erofs   /dev/block/mapper/product                                 flags=display="Product";backup=0
+/vendor        ext4    /dev/block/mapper/vendor                                  flags=display="Vendor";backup=0
+/vendor        erofs   /dev/block/mapper/vendor                                  flags=display="Vendor";backup=0
+/odm           ext4    /dev/block/mapper/odm                                     flags=display="ODM";backup=0
+/odm           erofs   /dev/block/mapper/odm                                     flags=display="ODM";backup=0
+/recovery      emmc    /dev/block/bootdevice/by-name/recovery                    flags=backup=1
+
+/system_image  emmc    /dev/block/bootdevice/by-name/system
+/vendor_image  emmc    /dev/block/bootdevice/by-name/vendor
+
+/metadata      ext4   /dev/block/bootdevice/by-name/metadata			 flags=display="Metadata";backup=1;wipeingui
+/firmware      vfat   /dev/block/bootdevice/by-name/modem                        flags=display="Firmware";mounttodecrypt
+/misc          emmc   /dev/block/bootdevice/by-name/misc
+/modem         emmc   /dev/block/bootdevice/by-name/modem                        flags=backup=1;display="Modem"
+/bluetooth     emmc   /dev/block/bootdevice/by-name/bluetooth                    flags=backup=1;subpartitionof=/modem
+/dsp           emmc   /dev/block/bootdevice/by-name/dsp                          flags=backup=1;subpartitionof=/modem
+/efs1          emmc   /dev/block/bootdevice/by-name/modemst1                     flags=backup=1;display="EFS"
+/efs2          emmc   /dev/block/bootdevice/by-name/modemst2                     flags=backup=1;subpartitionof=/efs1
+/efsc          emmc   /dev/block/bootdevice/by-name/fsc                          flags=backup=1;subpartitionof=/efs1
+/efsg          emmc   /dev/block/bootdevice/by-name/fsg                          flags=backup=1;subpartitionof=/efs1
+/persist       ext4   /dev/block/bootdevice/by-name/persist                      flags=display="Persist"
+/persist_image emmc   /dev/block/bootdevice/by-name/persist                      flags=display="Persist";flashimg=1
+
+# Removable storage
+/usb_otg       vfat   /dev/block/sdg1                    /dev/block/sdg          flags=fsflags=utf8;display="USB-OTG";storage;wipeingui;removable

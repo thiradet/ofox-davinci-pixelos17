@@ -1,0 +1,258 @@
+name: Build OrangeFox R12.0 (PixelOS 17)
+
+on:
+  workflow_dispatch:
+    inputs:
+      fox_variant:
+        description: "OrangeFox build variant label"
+        required: true
+        default: "PixelOS17"
+        type: string
+      maintainer:
+        description: "Maintainer name (OF_MAINTAINER)"
+        required: true
+        default: "custom"
+        type: string
+      publish_release:
+        description: "Publish artifacts as a GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build OrangeFox for davinci (fox_16.0)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout device tree
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space and select build directory
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/share/chromium \
+            /usr/share/swift \
+            /usr/local/julia* \
+            /usr/local/lib/node_modules || true
+          if command -v docker >/dev/null 2>&1; then
+            sudo docker system prune -af || true
+          fi
+          sudo apt-get clean || true
+
+          df -h
+          free -h
+
+          root_avail=$(df --output=avail -B1 / | tail -n 1 | tr -d ' ')
+          mnt_avail=0
+          if mountpoint -q /mnt 2>/dev/null; then
+            mnt_avail=$(df --output=avail -B1 /mnt | tail -n 1 | tr -d ' ')
+          fi
+
+          if [ "$mnt_avail" -gt "$root_avail" ]; then
+            BUILD_DIR="/mnt/ofox-build"
+          else
+            BUILD_DIR="/opt/ofox-build"
+          fi
+
+          sudo mkdir -p "$BUILD_DIR"
+          sudo chown -R "$(id -u):$(id -g)" "$BUILD_DIR"
+
+          echo "BUILD_DIR=$BUILD_DIR" >> "$GITHUB_ENV"
+          echo "BUILD_TAG=$(date +%Y%m%d-%H%M)" >> "$GITHUB_ENV"
+          echo "Selected BUILD_DIR=$BUILD_DIR (root_avail=$root_avail, mnt_avail=$mnt_avail)"
+
+      - name: Configure zram and swap for Soong
+        run: |
+          set -euo pipefail
+          # Best-effort 12 GB zstd zram
+          if sudo modprobe zram 2>/dev/null; then
+            if [ -e /sys/block/zram0/comp_algorithm ]; then
+              echo zstd | sudo tee /sys/block/zram0/comp_algorithm >/dev/null || true
+            fi
+            echo 12G | sudo tee /sys/block/zram0/disksize >/dev/null || true
+            sudo mkswap /dev/zram0 >/dev/null 2>&1 || true
+            sudo swapon -p 100 /dev/zram0 2>/dev/null || true
+          fi
+
+          # Choose non-build filesystem for swapfile when /mnt is a separate mount
+          swap_dir="/"
+          if mountpoint -q /mnt 2>/dev/null; then
+            case "$BUILD_DIR" in
+              /mnt*) swap_dir="/" ;;
+              *) swap_dir="/mnt" ;;
+            esac
+          else
+            swap_dir="/"
+          fi
+
+          avail_gb=$(df --output=avail -BG "$swap_dir" | tail -n 1 | tr -dc '0-9')
+          swap_gb=0
+          if [ "$swap_dir" != "/" ] || mountpoint -q /mnt 2>/dev/null; then
+            if [ "$swap_dir" = "/mnt" ] || [[ "$BUILD_DIR" == /mnt* ]]; then
+              # Swap on separate filesystem from BUILD_DIR
+              if [ "$avail_gb" -ge 28 ]; then
+                swap_gb=24
+              elif [ "$avail_gb" -ge 18 ]; then
+                swap_gb=16
+              fi
+            fi
+          fi
+
+          if [ "$swap_gb" -eq 0 ]; then
+            # Same filesystem or fallback: reserve at least 85 GB for sync+out
+            if [ "$avail_gb" -ge 115 ]; then
+              swap_gb=24
+            elif [ "$avail_gb" -ge 105 ]; then
+              swap_gb=16
+            elif [ "$avail_gb" -ge 95 ]; then
+              swap_gb=12
+            fi
+          fi
+
+          if [ "$swap_gb" -gt 0 ]; then
+            swap_file="${swap_dir%/}/swapfile_ofox"
+            echo "Creating ${swap_gb}G swapfile at $swap_file (avail=${avail_gb}G)"
+            sudo fallocate -l "${swap_gb}G" "$swap_file"
+            sudo chmod 600 "$swap_file"
+            sudo mkswap "$swap_file"
+            sudo swapon -p 10 "$swap_file"
+          else
+            echo "Skipping disk swapfile (avail=${avail_gb}G on $swap_dir); relying on zram"
+          fi
+
+          free -h
+          swapon --show || true
+
+      - name: Install build dependencies and repo tool
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            aria2 bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf imagemagick libarchive-tools libbz2-dev liblz4-tool \
+            libncurses6 libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils \
+            lzma lzop pngcrush python3 python-is-python3 rsync schedtool squashfs-tools \
+            unzip xsltproc xz-utils zip zlib1g-dev zstd
+          sudo apt-get clean
+
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod a+rx /usr/local/bin/repo
+          repo --version
+
+      - name: Sync OrangeFox fox_16.0 manifest
+        run: |
+          set -euo pipefail
+          mkdir -p "$BUILD_DIR/orangefox/.repo/local_manifests"
+          cd "$BUILD_DIR/orangefox"
+
+          git config --global user.name "OrangeFox Builder"
+          git config --global user.email "builder@users.noreply.github.com"
+          git config --global color.ui false
+
+          repo init --depth=1 -u https://gitlab.com/OrangeFox/Manifest.git -b fox_16.0
+          cp "$GITHUB_WORKSPACE/local_manifests/davinci.xml" .repo/local_manifests/davinci.xml
+
+          attempt=1
+          max_attempts=4
+          until repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune; do
+            if [ "$attempt" -ge "$max_attempts" ]; then
+              echo "repo sync failed after $max_attempts attempts"
+              exit 1
+            fi
+            echo "repo sync attempt $attempt failed; retrying in 30s..."
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+
+          df -h
+
+      - name: Copy davinci device tree
+        run: |
+          set -euo pipefail
+          mkdir -p "$BUILD_DIR/orangefox/device/xiaomi/davinci"
+          rsync -a --exclude='.git' --exclude='.github' \
+            "$GITHUB_WORKSPACE/" \
+            "$BUILD_DIR/orangefox/device/xiaomi/davinci/"
+
+      - name: Build OrangeFox recovery image
+        shell: bash
+        run: |
+          set -eo pipefail
+          cd "$BUILD_DIR/orangefox"
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export FOX_BUILD_DEVICE=davinci
+          export FOX_VARIANT="${{ inputs.fox_variant }}"
+          export OF_MAINTAINER="${{ inputs.maintainer }}"
+          export USE_CCACHE=0
+
+          source build/envsetup.sh
+          lunch twrp_davinci-bp2a-eng
+          m recoveryimage
+
+      - name: Collect and verify build outputs
+        run: |
+          set -euo pipefail
+          out_dir="$BUILD_DIR/orangefox/out/target/product/davinci"
+          mkdir -p "$GITHUB_WORKSPACE/release_out"
+
+          shopt -s nullglob
+          imgs=("$out_dir"/OrangeFox-*.img)
+          zips=("$out_dir"/OrangeFox-*.zip)
+
+          if [ "${#imgs[@]}" -eq 0 ]; then
+            if [ -f "$out_dir/recovery.img" ]; then
+              imgs=("$out_dir/recovery.img")
+            else
+              echo "Error: no recovery image found in $out_dir"
+              ls -la "$out_dir" || true
+              exit 1
+            fi
+          fi
+
+          for f in "${imgs[@]}" "${zips[@]}"; do
+            cp -v "$f" "$GITHUB_WORKSPACE/release_out/"
+          done
+
+          cd "$GITHUB_WORKSPACE/release_out"
+          for img in *.img; do
+            sz=$(stat -c %s "$img")
+            echo "$img size: $sz bytes"
+            if [ "$sz" -gt 67108864 ]; then
+              echo "Error: $img exceeds 64 MiB recovery partition limit ($sz > 67108864)"
+              exit 1
+            fi
+          done
+
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrangeFox-R12.0-davinci-${{ inputs.fox_variant }}-${{ env.BUILD_TAG }}
+          path: release_out/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: R12.0-davinci-${{ env.BUILD_TAG }}
+          name: OrangeFox R12.0 davinci (${{ inputs.fox_variant }} - ${{ env.BUILD_TAG }})
+          files: release_out/*
+          body: |
+            OrangeFox R12.0 (fox_16.0) built for Xiaomi Mi 9T / Redmi K20 (davinci) on PixelOS 17.
+            - Kernel/DTB/DTBO: PixelOS 17 VantomKernel (EROFS + inlinecrypt + LZMA)
+            - Pixel format: RGBX_8888
+            - Decryption: Keymaster 4.1 + FBE v2 + metadata encryption + OF_USE_DMCTL

@@ -1,0 +1,53 @@
+# OrangeFox Recovery R12.0 for Xiaomi Mi 9T / Redmi K20 (davinci) - PixelOS 17
+
+Device tree for building OrangeFox Recovery **R12.0** (`fox_16.0`) tailored for **PixelOS 17** on `davinci` / `davinciin`, adapted from [20032773/ofox_device_xiaomi_davinci](https://github.com/20032773/ofox_device_xiaomi_davinci).
+
+## PixelOS 17 Customizations
+
+- **Kernel / DTB / DTBO**: Extracted from PixelOS 17 (`4.14.357-openela-VantomKernel`) with EROFS, `BLK_INLINE_ENCRYPTION`, and `RD_LZMA` support.
+- **EROFS Dynamic Partitions**: Added `erofs` entries alongside `ext4` in `recovery/root/system/etc/twrp.flags` for `/system_root`, `/system_ext`, `/product`, `/vendor`, and `/odm` on `/dev/block/mapper/*`.
+- **Display Color Fix**: Set `TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888` in `BoardConfig.mk` (matches PixelOS 17 `ro.minui.pixel_format=RGBX_8888` and avoids red/blue channel swaps in `fox_16.0` DRM UI).
+- **Boot Cmdline & Language**: Added `androidboot.super_partition=system` and set default language to `en`.
+- **Decryption & Format Data**: Uses Keymaster 4.1 (`wrappedkey_v0`, FBE v2, metadata encryption), `OF_USE_DMCTL := 1`, and `OF_USE_LZMA_COMPRESSION := 1`.
+- **Build Pin**: Keeps `local_manifests/davinci.xml` pinning `external/util-linux` at `d76cbf8f` to avoid duplicate `libblkid` module conflicts.
+
+## Push to GitHub and Build via GitHub Actions
+
+Create a new **public** repository on GitHub (recommended so GitHub Actions minutes are unlimited and GPLv3 compliant), then push this `fox_16.0` branch:
+
+```bash
+git remote add origin https://github.com/<your-username>/<your-repo>.git
+git push -u origin fox_16.0
+```
+
+Then in your GitHub repository:
+
+1. Open the **Actions** tab.
+2. Select **Build OrangeFox R12.0 (PixelOS 17)**.
+3. Click **Run workflow** (optionally set `fox_variant`, `maintainer`, and `publish_release`).
+4. Download the `.img`, `.zip`, and `SHA256SUMS.txt` from the workflow artifacts (or Releases if `publish_release` was checked).
+
+## Updating Kernel from Future PixelOS Releases
+
+When a newer PixelOS `recovery.img` is released, extract its updated `Image.gz`, `davinci.dtb`, and `dtbo.img`:
+
+```bash
+python update-kernel-from-pixelos.py /path/to/recovery.img
+```
+
+Commit and push the updated `prebuilt/` files, then trigger the GitHub Actions workflow again.
+
+## Testing and Flashing
+
+Always test via temporary boot before flashing:
+
+```bash
+adb reboot bootloader
+fastboot boot OrangeFox-R12.0_PixelOS17-Unofficial-davinci.img
+```
+
+Once decryption, EROFS mounts, touch, and colors are verified:
+
+```bash
+fastboot flash recovery OrangeFox-R12.0_PixelOS17-Unofficial-davinci.img
+```
