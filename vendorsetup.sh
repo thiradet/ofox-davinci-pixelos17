@@ -20,7 +20,7 @@ fi
 if [ "$1" = "$FDEVICE" -o "$FOX_BUILD_DEVICE" = "$FDEVICE" ]; then
     export TARGET_DEVICE_ALT="davinciin"
     export FOX_TARGET_DEVICES="davinci,davinciin"
-    export OF_MAINTAINER="${OF_MAINTAINER:-custom}"
+    export OF_MAINTAINER="${OF_MAINTAINER:-ambnk with Gemini 4 Neon}"
     export FOX_VARIANT="${FOX_VARIANT:-PixelOS17}"
 
     # 非 A/B，有獨立 recovery 分區
