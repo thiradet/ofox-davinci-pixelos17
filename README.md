@@ -55,4 +55,7 @@ fastboot flash recovery OrangeFox-R12.0_PixelOS17-Unofficial-davinci.img
 
 - PixelOS 17 adaptation and GitHub Actions workflow: By Gemini 4
 - Upstream `fox_16.0` device tree: [20032773/ofox_device_xiaomi_davinci](https://github.com/20032773/ofox_device_xiaomi_davinci) (`minatok20`)
-- OrangeFox Recovery Project (`fox_16.0`)
+- Original `twrp-12.1` device tree base: [DavinciRecoveries/twrp_device_xiaomi_davinci](https://github.com/DavinciRecoveries/twrp_device_xiaomi_davinci)
+- Prebuilt kernel, DTB, and DTBO (`VantomKernel`): PixelOS `davinci` maintainers and VantomKernel contributors
+- Keymaster 4.1, Gatekeeper, and QSEE vendor blobs: LineageOS and [TheMuppets/proprietary_vendor_xiaomi_sm6150-common](https://github.com/TheMuppets/proprietary_vendor_xiaomi_sm6150-common)
+- OrangeFox Recovery Project (`fox_16.0`) and TeamWin Recovery Project (TWRP)
