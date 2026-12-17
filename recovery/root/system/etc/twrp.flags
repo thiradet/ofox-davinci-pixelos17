@@ -1,12 +1,12 @@
 # Android fstab file.
 # The filesystem that contains the filesystem checker binary (typically /system) cannot
 # specify MF_CHECK, and must come before any filesystems that do specify MF_CHECK
-# NOTE: /data 故意不寫在這裡，讓 recovery.fstab 的掛載選項 (含 inlinecrypt) 生效。
-#       這裡的 /data 會蓋掉 fstab 設定，導致 wrapped key 解密失敗。
-# NOTE: system/system_ext/product/vendor/odm 是 retrofit 動態分區 (沒有 super 分區)。
-#       OrangeFox 的 logical 處理只認 super，會把它們從清單移除；開機時 init 已建好 /dev/block/mapper/*，
-#       所以這裡直接指定 mapper 路徑。
-#       不要在這裡寫 by-name/system 這類原始路徑，那裡是 super metadata，無法掛載。
+# NOTE: /data is intentionally omitted here so recovery.fstab mount options (including inlinecrypt) take effect.
+#       Defining /data here would override fstab settings and break wrappedkey decryption.
+# NOTE: system/system_ext/product/vendor/odm use retrofit dynamic partitions (no physical super partition).
+#       OrangeFox logical handling expects a super partition and drops them otherwise; init creates
+#       /dev/block/mapper/* at boot, so those mapper paths are specified directly here.
+#       Never use raw by-name/system paths here because they hold super metadata and cannot be mounted directly.
 
 
 # mount point  fstype device                             device2              flags

@@ -9,7 +9,7 @@ Device tree for building OrangeFox Recovery **R12.0** (`fox_16.0`) tailored for 
 - **Display Pixel Format**: Set `TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888` in `BoardConfig.mk` to match PixelOS 17 (`ro.minui.pixel_format=RGBX_8888`).
 - **Language & Magisk Addon**: Set default language to `en`, and the GitHub Actions workflow automatically bundles the latest official `topjohnwu/Magisk` release via `FOX_USE_SPECIFIC_MAGISK_ZIP` (updating both `Magisk.zip` and the menu version label).
 - **Decryption & Format Data**: Uses Keymaster 4.1 (`wrappedkey_v0`, FBE v2, metadata encryption), `OF_USE_DMCTL := 1`, and `OF_USE_LZMA_COMPRESSION := 1`.
-- **Console Build Banner**: Added `recovery/root/system/bin/postrecoveryboot.sh` to print the PixelOS 17 build note in the OrangeFox recovery console after startup while keeping the upstream maintainer card (`minatok20`) unchanged.
+- **About Screen Build Card**: Added `patch-about-card.py` (invoked via `BOARD_RECOVERY_IMAGE_PREPARE` in `BoardConfig.mk` with XML validation) to add Card 5 (`ambnk` / `Build for PixelOS 17` / `with Gemini 4`) on the OrangeFox About screen and move the `More` button to the bottom card while preserving the upstream `minatok20` maintainer card.
 
 ## Push to GitHub and Build via GitHub Actions
 
@@ -24,7 +24,7 @@ Then in your GitHub repository:
 
 1. Open the **Actions** tab.
 2. Select **Build OrangeFox R12.0 (PixelOS 17)**.
-3. Click **Run workflow** (optionally set `fox_variant`, `maintainer`, and `publish_release`).
+3. Click **Run workflow** (optionally set `fox_variant`, `maintainer`, `publish_release`, `build_jobs`, `sync_jobs`, and `allow_bundled_magisk`).
 4. Download the `.img`, `.zip`, `BUILD_INFO.txt`, and `SHA256SUMS.txt` from the workflow artifacts (or Releases if `publish_release` was checked).
 
 ## Updating Kernel from Future PixelOS Releases

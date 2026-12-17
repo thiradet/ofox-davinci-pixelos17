@@ -23,7 +23,7 @@ if [ "$1" = "$FDEVICE" -o "$FOX_BUILD_DEVICE" = "$FDEVICE" ]; then
     export OF_MAINTAINER="${OF_MAINTAINER:-minatok20}"
     export FOX_VARIANT="${FOX_VARIANT:-PixelOS17}"
 
-    # 非 A/B，有獨立 recovery 分區
+    # Non-A/B device with dedicated recovery partition
     export FOX_RECOVERY_INSTALL_PARTITION="/dev/block/bootdevice/by-name/recovery"
     export FOX_RECOVERY_SYSTEM_PARTITION="/dev/block/mapper/system"
     export FOX_RECOVERY_VENDOR_PARTITION="/dev/block/mapper/vendor"

@@ -32,7 +32,7 @@ TARGET_BOARD_PLATFORM := sm6150
 TARGET_BOARD_PLATFORM_GPU := qcom-adreno618
 QCOM_BOARD_PLATFORMS += sm6150
 
-# Kernel (取自 LineageOS 官方 recovery.img，見 extract-files.sh)
+# Kernel (extracted from LineageOS / PixelOS recovery.img; see extract-files.sh and update-kernel-from-pixelos.py)
 BOARD_KERNEL_CMDLINE := console=ttyMSM0,115200n8 earlycon=msm_geni_serial,0x880000
 BOARD_KERNEL_CMDLINE += androidboot.hardware=qcom androidboot.console=ttyMSM0
 BOARD_KERNEL_CMDLINE += service_locator.enable=1
@@ -63,9 +63,9 @@ BOARD_MKBOOTIMG_ARGS += --header_version $(BOARD_BOOT_HEADER_VERSION)
 # Assert
 TARGET_OTA_ASSERT_DEVICE := davinci,davinciin
 
-# davinci 是 A-only (非 A/B)
-# Android 16 的 board_config.mk 在沒設定時預設 AB_OTA_UPDATER := true，
-# 會讓 recovery 出現 A/B slot 切換選單 (ro.build.ab_update=true)，必須明確關閉
+# davinci is A-only (non-A/B).
+# Android 16 board_config.mk defaults AB_OTA_UPDATER := true when unset,
+# which would expose an A/B slot switcher in recovery (ro.build.ab_update=true). Explicitly disable it.
 AB_OTA_UPDATER := false
 
 # AVB
@@ -123,7 +123,7 @@ BOARD_USES_QCOM_FBE_DECRYPTION := true
 BOARD_USES_METADATA_PARTITION := true
 TW_USE_FSCRYPT_POLICY := 2
 
-# prepdecrypt 會把這兩個值換成手機系統的真實版本 (fox_16.0 的約定值)
+# prepdecrypt replaces these sentinel values with the ROM's real props at runtime (fox_16.0 convention)
 PLATFORM_VERSION := 99.87.36
 PLATFORM_VERSION_LAST_STABLE := $(PLATFORM_VERSION)
 PLATFORM_SECURITY_PATCH := 2099-12-31
@@ -147,8 +147,8 @@ TW_BRIGHTNESS_PATH := "/sys/class/backlight/panel0-backlight/brightness"
 TW_MAX_BRIGHTNESS := 2047
 TW_DEFAULT_BRIGHTNESS := 1200
 TW_SUPPORT_INPUT_AIDL_HAPTICS := true
-# recovery 裡沒有 health HAL，預設的 GetBatteryInfo() 讀不到電量 (顯示 "!")
-# 改為直接讀 /sys/class/power_supply/battery/{capacity,status}
+# Recovery lacks health HAL, so default GetBatteryInfo() cannot read battery level (shows "!")
+# Read directly from /sys/class/power_supply/battery/{capacity,status} instead
 TW_USE_LEGACY_BATTERY_SERVICES := true
 TW_OVERRIDE_SYSTEM_PROPS := \
     "ro.build.date.utc;ro.build.product;ro.build.fingerprint=ro.system.build.fingerprint;ro.build.version.incremental;ro.product.device=ro.product.system.device;ro.product.model=ro.product.system.model;ro.product.name=ro.product.system.name"
@@ -156,7 +156,7 @@ RECOVERY_SDCARD_ON_DATA := true
 TARGET_USES_LOGD := true
 TWRP_INCLUDE_LOGCAT := true
 
-# 解密服務需要的 AOSP 函式庫 (vendor blob 的 NEEDED)
+# AOSP shared libraries required by decryption services (vendor blob NEEDED entries)
 TARGET_RECOVERY_DEVICE_MODULES += \
     android.hardware.gatekeeper@1.0 \
     android.hardware.keymaster@4.0 \
@@ -175,20 +175,23 @@ RECOVERY_LIBRARY_SOURCE_FILES += \
     $(TARGET_OUT_SHARED_LIBRARIES)/libicuuc.so \
     $(TARGET_OUT_SHARED_LIBRARIES)/android.hardware.vibrator-V1-ndk.so
 
-# 舊震動服務找的是 *_platform 名稱
+# Legacy vibrator service looks up the *_platform library name
 BOARD_RECOVERY_IMAGE_PREPARE += mkdir -p $(TARGET_RECOVERY_ROOT_OUT)/system/lib64; ln -sf android.hardware.vibrator-V1-ndk.so $(TARGET_RECOVERY_ROOT_OUT)/system/lib64/android.hardware.vibrator-V1-ndk_platform.so;
 
-# Android 16 的 logd 需要 "logd" 控制 socket，否則一啟動就 abort (task_profiles.json 放在 recovery/root)
+# Android 16 logd requires the "logd" control socket or it aborts on startup (task_profiles.json is in recovery/root)
 BOARD_RECOVERY_IMAGE_PREPARE += grep -q "socket logd stream" $(TARGET_RECOVERY_ROOT_OUT)/init.recovery.logd.rc || sed -i "s|^    socket logdr seqpacket|    socket logd stream 0666 logd logd\n    socket logdr seqpacket|" $(TARGET_RECOVERY_ROOT_OUT)/init.recovery.logd.rc;
 
-# 格式化 data 前先刪除 metadata 加密的 dm-default-key 裝置 (/dev/block/mapper/userdata)
-# 沒有這個設定時，make_f2fs 會因為 sda32 被 dm 佔用而失敗: "Error: In use by the system!"
+# Add PixelOS 17 custom build card (Card 5) to OrangeFox About page while keeping upstream maintainer card intact
+BOARD_RECOVERY_IMAGE_PREPARE += python3 $(DEVICE_PATH)/patch-about-card.py $(TARGET_RECOVERY_ROOT_OUT);
+
+# Remove metadata-encrypted dm-default-key device (/dev/block/mapper/userdata) before formatting /data;
+# otherwise make_f2fs fails with "Error: In use by the system!" while sda32 is held by dm
 OF_USE_DMCTL := 1
 TARGET_RECOVERY_DEVICE_MODULES += dmctl
 
-# Ramdisk 用 LZMA 壓縮
-# gzip 時 ramdisk 約 35.7MB，davinci 的 ABL 不會啟動核心，直接退回 fastboot
-# LZMA 約 20MB 可以開機 (LOS 核心有 CONFIG_RD_LZMA，沒有 RD_XZ/RD_LZ4)
+# Compress ramdisk with LZMA:
+# gzip yields ~35.7 MB ramdisk and davinci ABL falls back to fastboot;
+# LZMA yields ~21 MB and boots cleanly (kernel has CONFIG_RD_LZMA, without RD_XZ/RD_LZ4)
 OF_USE_LZMA_COMPRESSION := 1
 
 # OrangeFox

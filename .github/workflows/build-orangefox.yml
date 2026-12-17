@@ -18,6 +18,28 @@ on:
         required: false
         default: false
         type: boolean
+      build_jobs:
+        description: "Parallel Ninja jobs for m recoveryimage (2 is safest for 16 GB RAM)"
+        required: false
+        default: "2"
+        type: choice
+        options:
+          - "2"
+          - "3"
+          - "4"
+      sync_jobs:
+        description: "Parallel repo sync jobs"
+        required: false
+        default: "8"
+        type: choice
+        options:
+          - "4"
+          - "8"
+      allow_bundled_magisk:
+        description: "Allow fallback to OrangeFox bundled Magisk if GitHub API download fails"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -43,6 +65,9 @@ jobs:
         env:
           INPUT_FOX_VARIANT: ${{ inputs.fox_variant }}
           INPUT_MAINTAINER: ${{ inputs.maintainer }}
+          INPUT_BUILD_JOBS: ${{ inputs.build_jobs || '2' }}
+          INPUT_SYNC_JOBS: ${{ inputs.sync_jobs || '8' }}
+          INPUT_ALLOW_BUNDLED_MAGISK: ${{ inputs.allow_bundled_magisk || false }}
         run: |
           set -euo pipefail
           if [[ ! "$INPUT_FOX_VARIANT" =~ ^[A-Za-z0-9._-]{1,40}$ ]]; then
@@ -53,10 +78,25 @@ jobs:
             echo "Error: maintainer must match ^[A-Za-z0-9._ -]{1,64}$"
             exit 1
           fi
+          if [[ ! "$INPUT_BUILD_JOBS" =~ ^[234]$ ]]; then
+            echo "Error: build_jobs must be 2, 3, or 4"
+            exit 1
+          fi
+          if [[ ! "$INPUT_SYNC_JOBS" =~ ^(4|8)$ ]]; then
+            echo "Error: sync_jobs must be 4 or 8"
+            exit 1
+          fi
+          if [[ ! "$INPUT_ALLOW_BUNDLED_MAGISK" =~ ^(true|false)$ ]]; then
+            echo "Error: allow_bundled_magisk must be true or false"
+            exit 1
+          fi
           echo "fox_variant=$INPUT_FOX_VARIANT" >> "$GITHUB_OUTPUT"
           echo "maintainer=$INPUT_MAINTAINER" >> "$GITHUB_OUTPUT"
           echo "VALIDATED_FOX_VARIANT=$INPUT_FOX_VARIANT" >> "$GITHUB_ENV"
           echo "VALIDATED_MAINTAINER=$INPUT_MAINTAINER" >> "$GITHUB_ENV"
+          echo "VALIDATED_BUILD_JOBS=$INPUT_BUILD_JOBS" >> "$GITHUB_ENV"
+          echo "VALIDATED_SYNC_JOBS=$INPUT_SYNC_JOBS" >> "$GITHUB_ENV"
+          echo "ALLOW_BUNDLED_MAGISK=$INPUT_ALLOW_BUNDLED_MAGISK" >> "$GITHUB_ENV"
 
       - name: Free runner disk space and select build directory
         id: prep_env
@@ -209,7 +249,7 @@ jobs:
 
           attempt=1
           max_attempts=4
-          until repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune; do
+          until repo sync -c -j"$VALIDATED_SYNC_JOBS" --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune; do
             if [ "$attempt" -ge "$max_attempts" ]; then
               echo "repo sync failed after $max_attempts attempts"
               exit 1
@@ -241,54 +281,82 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import hashlib, json, os, urllib.request, zipfile
+          import hashlib, json, os, time, urllib.request, zipfile
 
           build_dir = os.environ["BUILD_DIR"]
           out_path = os.path.join(build_dir, "Magisk.zip")
           env_path = os.environ["GITHUB_ENV"]
+          allow_fallback = os.environ.get("ALLOW_BUNDLED_MAGISK", "false").lower() == "true"
           headers = {"User-Agent": "OrangeFox-Action-Builder"}
           token = os.environ.get("GH_TOKEN", "")
           if token:
               headers["Authorization"] = f"Bearer {token}"
 
-          try:
-              req = urllib.request.Request(
-                  "https://api.github.com/repos/topjohnwu/Magisk/releases/latest",
-                  headers=headers,
-              )
-              rel = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
-              tag = rel.get("tag_name", "unknown")
-              asset = next(
-                  (a for a in rel.get("assets", []) if a["name"].startswith("Magisk-v") and a["name"].endswith(".apk")),
-                  None,
-              )
-              if not asset:
-                  raise RuntimeError("No Magisk-v*.apk asset found in latest release")
+          last_err = None
+          for attempt in range(1, 4):
+              try:
+                  req = urllib.request.Request(
+                      "https://api.github.com/repos/topjohnwu/Magisk/releases/latest",
+                      headers=headers,
+                  )
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      rel = json.loads(resp.read().decode("utf-8"))
+                  tag = rel.get("tag_name", "unknown")
+                  asset = next(
+                      (a for a in rel.get("assets", []) if a["name"].startswith("Magisk-v") and a["name"].endswith(".apk")),
+                      None,
+                  )
+                  if not asset:
+                      raise RuntimeError("No Magisk-v*.apk asset found in latest release")
 
-              dl_req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "OrangeFox-Action-Builder"})
-              with urllib.request.urlopen(dl_req, timeout=60) as r, open(out_path, "wb") as f:
-                  f.write(r.read())
+                  dl_req = urllib.request.Request(
+                      asset["browser_download_url"],
+                      headers={"User-Agent": "OrangeFox-Action-Builder"},
+                  )
+                  with urllib.request.urlopen(dl_req, timeout=60) as r, open(out_path, "wb") as f:
+                      f.write(r.read())
 
-              with zipfile.ZipFile(out_path) as z:
-                  names = set(z.namelist())
-                  if "META-INF/com/google/android/update-binary" not in names or "assets/util_functions.sh" not in names:
-                      raise RuntimeError("Downloaded Magisk file is missing expected flashable entries")
+                  with open(out_path, "rb") as f:
+                      sha = hashlib.sha256(f.read()).hexdigest()
 
-              sha = hashlib.sha256(open(out_path, "rb").read()).hexdigest()
-              print(f"Downloaded {asset['name']} ({os.path.getsize(out_path)} bytes, sha256={sha}) -> {out_path}")
-              with open(env_path, "a", encoding="utf-8") as ef:
-                  ef.write(f"FOX_USE_SPECIFIC_MAGISK_ZIP={out_path}\n")
-                  ef.write("MAGISK_SOURCE=topjohnwu/Magisk\n")
-                  ef.write(f"MAGISK_TAG={tag}\n")
-                  ef.write(f"MAGISK_ASSET={asset['name']}\n")
-                  ef.write(f"MAGISK_DOWNLOAD_SHA256={sha}\n")
-          except Exception as e:
-              print(f"WARNING: Could not fetch latest Magisk ({e}); falling back to OrangeFox bundled Magisk.")
-              with open(env_path, "a", encoding="utf-8") as ef:
-                  ef.write("MAGISK_SOURCE=orangefox-bundled-fallback\n")
-                  ef.write("MAGISK_TAG=bundled\n")
-                  ef.write("MAGISK_ASSET=bundled\n")
-                  ef.write("MAGISK_DOWNLOAD_SHA256=none\n")
+                  digest = asset.get("digest") or ""
+                  if digest.startswith("sha256:"):
+                      expected_sha = digest.split(":", 1)[1].strip().lower()
+                      if sha.lower() != expected_sha:
+                          raise RuntimeError(f"Magisk SHA-256 mismatch: {sha} != {expected_sha}")
+
+                  with zipfile.ZipFile(out_path) as z:
+                      names = set(z.namelist())
+                      if "META-INF/com/google/android/update-binary" not in names or "assets/util_functions.sh" not in names:
+                          raise RuntimeError("Downloaded Magisk file is missing expected flashable entries")
+
+                  print(f"Downloaded {asset['name']} ({os.path.getsize(out_path)} bytes, sha256={sha}) -> {out_path}")
+                  with open(env_path, "a", encoding="utf-8") as ef:
+                      ef.write(f"FOX_USE_SPECIFIC_MAGISK_ZIP={out_path}\n")
+                      ef.write("MAGISK_SOURCE=topjohnwu/Magisk\n")
+                      ef.write(f"MAGISK_TAG={tag}\n")
+                      ef.write(f"MAGISK_ASSET={asset['name']}\n")
+                      ef.write(f"MAGISK_DOWNLOAD_SHA256={sha}\n")
+                  break
+              except Exception as e:
+                  last_err = e
+                  if os.path.exists(out_path):
+                      os.remove(out_path)
+                  if attempt < 3:
+                      wait_s = 5 * attempt
+                      print(f"Magisk fetch attempt {attempt} failed ({e}); retrying in {wait_s}s...")
+                      time.sleep(wait_s)
+          else:
+              if allow_fallback:
+                  print(f"::warning::Could not fetch latest Magisk ({last_err}); falling back to bundled Magisk.")
+                  with open(env_path, "a", encoding="utf-8") as ef:
+                      ef.write("MAGISK_SOURCE=orangefox-bundled-fallback\n")
+                      ef.write("MAGISK_TAG=bundled\n")
+                      ef.write("MAGISK_ASSET=bundled\n")
+                      ef.write("MAGISK_DOWNLOAD_SHA256=none\n")
+              else:
+                  print(f"::error::Failed to download and verify latest official Magisk: {last_err}")
+                  raise SystemExit(1)
           PY
 
       - name: Build OrangeFox recovery image
@@ -308,7 +376,7 @@ jobs:
 
           source build/envsetup.sh
           lunch twrp_davinci-bp2a-eng
-          m -j2 recoveryimage
+          m -j"$VALIDATED_BUILD_JOBS" recoveryimage
 
       - name: Collect and verify build outputs
         run: |
@@ -398,6 +466,8 @@ jobs:
           cpio = lzma.decompress(data[r_off : r_off + r_size], format=lzma.FORMAT_ALONE)
           assert cpio[:6] == b"070701", "Decompressed ramdisk is not newc CPIO"
           ui_magisk_ver = "unknown"
+          has_about_card5 = False
+          has_postrecoveryboot = False
           pos = 0
           while pos + 110 <= len(cpio):
               if cpio[pos : pos + 6] != b"070701":
@@ -414,6 +484,13 @@ jobs:
                   m = re.search(r'name="magisk_ver"\s+value="([^"]+)"', fd.decode("utf-8", "replace"))
                   if m:
                       ui_magisk_ver = m.group(1)
+              elif fn == "twres/pages/settings.xml":
+                  has_about_card5 = (b"%card5_y%" in fd)
+              elif fn == "system/bin/postrecoveryboot.sh":
+                  has_postrecoveryboot = True
+
+          assert has_about_card5, "Missing About Card 5 in twres/pages/settings.xml"
+          assert not has_postrecoveryboot, "Unexpected postrecoveryboot.sh in ramdisk"
 
           info_lines += [
               f"img_file={os.path.basename(primary_img)}",
@@ -424,6 +501,7 @@ jobs:
               f"img_dtbo_size={dtbo_size}",
               f"img_dtb_size={dtb_size}",
               f"img_avb_footer={has_avb}",
+              f"img_about_card5={has_about_card5}",
               f"img_ui_magisk_ver={ui_magisk_ver}",
           ]
 
@@ -481,13 +559,23 @@ jobs:
           path: release_out
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: R12.0-davinci-${{ needs.build.outputs.build_tag }}
-          name: OrangeFox R12.0 davinci (${{ needs.build.outputs.fox_variant }} - ${{ needs.build.outputs.build_tag }})
-          files: release_out/*
-          body: |
-            OrangeFox R12.0 (fox_16.0) built for Xiaomi Mi 9T / Redmi K20 (davinci) on PixelOS 17.
-            - Kernel/DTB/DTBO: PixelOS 17 VantomKernel (EROFS + inlinecrypt + LZMA)
-            - Pixel format: RGBX_8888
-            - Decryption: Keymaster 4.1 + FBE v2 + metadata encryption + OF_USE_DMCTL
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: R12.0-davinci-${{ needs.build.outputs.build_tag }}
+          RELEASE_TITLE: OrangeFox R12.0 davinci (${{ needs.build.outputs.fox_variant }} - ${{ needs.build.outputs.build_tag }})
+        run: |
+          set -euo pipefail
+          notes=$(cat <<'EOF'
+          OrangeFox R12.0 (fox_16.0) built for Xiaomi Mi 9T / Redmi K20 (davinci) on PixelOS 17.
+          - Kernel/DTB/DTBO: PixelOS 17 VantomKernel (EROFS + inlinecrypt + LZMA)
+          - Pixel format: RGBX_8888
+          - Decryption: Keymaster 4.1 + FBE v2 + metadata encryption + OF_USE_DMCTL
+          EOF
+          )
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release_out/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release_out/* \
+              --title "$RELEASE_TITLE" \
+              --notes "$notes"
+          fi

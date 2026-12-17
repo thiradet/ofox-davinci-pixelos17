@@ -4,18 +4,25 @@
 # Downloads and extracts everything into a temporary staging directory first,
 # and only replaces files in the repository once all validations succeed.
 #
+# Note: The 3 vibrator files (recovery/root/system/bin/vendor.qti.hardware.vibrator.service,
+#       recovery/root/vendor/lib64/libqtivibratoreffect.so, and
+#       recovery/root/vendor/lib64/vendor.qti.hardware.vibrator.impl.so) are maintained
+#       directly in-tree because they are not hosted in TheMuppets/proprietary_vendor_xiaomi_sm6150-common.
+#
 # Usage:
-#   ./extract-files.sh                       # default lineage-23.2 + latest official build
-#   ./extract-files.sh lineage-24.0          # LOS 24 vendor blobs + latest official build
-#   ./extract-files.sh lineage-24.0 /path/recovery.img   # use a specific recovery.img
+#   ./extract-files.sh                                  # pinned lineage-23.2 SHA + latest LOS 23.2 build
+#   ./extract-files.sh lineage-24.0                     # LOS 24.0 ref + latest LOS 24.0 build
+#   ./extract-files.sh <commit-or-branch> /path/rec.img # use a specific ref and local recovery.img
 #
 set -euo pipefail
 
-BRANCH="${1:-lineage-23.2}"
+DEFAULT_THEMUPPETS_REF="63e8971981653c51f7f1ac96985326a20b7edebc"
+REF="${1:-$DEFAULT_THEMUPPETS_REF}"
 RECOVERY_IMG="${2:-}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$HERE/recovery/root"
-RAW="https://raw.githubusercontent.com/TheMuppets/proprietary_vendor_xiaomi_sm6150-common/$BRANCH/proprietary"
+RAW="https://raw.githubusercontent.com/TheMuppets/proprietary_vendor_xiaomi_sm6150-common/$REF/proprietary"
+CURL_OPTS=(--fail --silent --show-error --location --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 300)
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
@@ -47,12 +54,12 @@ LIBS=(
 fetch() {
     local src="$1" dst="$2"
     mkdir -p "$(dirname "$dst")"
-    curl -sfL "$RAW/$src" -o "$dst" || { echo "Download failed: $src ($BRANCH)"; exit 1; }
+    curl "${CURL_OPTS[@]}" "$RAW/$src" -o "$dst" || { echo "Download failed: $src ($REF)"; exit 1; }
     [ -s "$dst" ] || { echo "Empty file downloaded: $src"; exit 1; }
     echo "  $src"
 }
 
-echo "== Staging vendor blobs from TheMuppets $BRANCH"
+echo "== Staging vendor blobs from TheMuppets $REF"
 for b in "${BINS[@]}"; do
     fetch "$b" "$STAGE/root/system/bin/$(basename "$b")"
     chmod 0755 "$STAGE/root/system/bin/$(basename "$b")"
@@ -62,19 +69,24 @@ for l in "${LIBS[@]}"; do
 done
 
 # ---- Kernel / DTB / DTBO ----
-VER="${BRANCH#lineage-}"
+if [[ "$REF" == lineage-* ]]; then
+    VER="${REF#lineage-}"
+else
+    VER="${LOS_VERSION:-23.2}"
+fi
 UPDATE_KERNEL=1
 if [ -z "$RECOVERY_IMG" ]; then
     echo "== Querying LineageOS API for davinci $VER latest recovery.img"
-    META="$(curl -sf https://download.lineageos.org/api/v2/devices/davinci/builds | python3 -c "
+    META="$(curl "${CURL_OPTS[@]}" https://download.lineageos.org/api/v2/devices/davinci/builds | python3 -c '
 import json, sys
+ver = sys.argv[1]
 for b in json.load(sys.stdin):
-    if b['version'] == '$VER':
-        for f in b['files']:
-            if f['filename'] == 'recovery.img':
-                print(f['url'], f.get('sha256', ''))
+    if b["version"] == ver:
+        for f in b["files"]:
+            if f["filename"] == "recovery.img":
+                print(f["url"], f.get("sha256", ""))
                 sys.exit(0)
-" || true)"
+' "$VER" || true)"
     URL="${META%% *}"
     EXPECTED_SHA="${META#* }"
     if [ "$EXPECTED_SHA" = "$URL" ]; then
@@ -85,7 +97,7 @@ for b in json.load(sys.stdin):
         UPDATE_KERNEL=0
     else
         RECOVERY_IMG="$STAGE/recovery.img"
-        curl -sfL "$URL" -o "$RECOVERY_IMG"
+        curl "${CURL_OPTS[@]}" "$URL" -o "$RECOVERY_IMG"
         echo "  $URL"
         if [ -n "$EXPECTED_SHA" ]; then
             echo "$EXPECTED_SHA  $RECOVERY_IMG" | sha256sum -c -
@@ -94,40 +106,7 @@ for b in json.load(sys.stdin):
 fi
 
 if [ "$UPDATE_KERNEL" -eq 1 ]; then
-    python3 -I - "$RECOVERY_IMG" "$STAGE/prebuilt" <<'EOF'
-import os, struct, sys
-img, out = sys.argv[1], sys.argv[2]
-with open(img, 'rb') as f:
-    d = f.read()
-assert len(d) >= 4096 and d[:8] == b'ANDROID!', 'not a boot image'
-ks, _, rs, _, ss, _, _, ps, hv, _ = struct.unpack_from('<10I', d, 8)
-assert hv == 2 and ps == 4096, f'expected header v2/4096, got v{hv}/{ps}'
-rdo_size, rdo_off = struct.unpack_from('<IQ', d, 1632)
-dtb_size, = struct.unpack_from('<I', d, 1648)
-assert ks > 0 and rdo_size > 0 and dtb_size > 0, 'missing section in header'
-pg = lambda n: ((n + ps - 1) // ps) * ps
-k_off = ps
-r_off = k_off + pg(ks)
-s_off = r_off + pg(rs)
-calc_rdo_off = s_off + pg(ss)
-dtb_off = calc_rdo_off + pg(rdo_size)
-assert rdo_off in (0, calc_rdo_off), f'dtbo offset mismatch: {rdo_off} != {calc_rdo_off}'
-assert dtb_off + dtb_size <= len(d), 'section exceeds image size'
-kernel = d[k_off:k_off + ks]
-rdtbo = d[calc_rdo_off:calc_rdo_off + rdo_size]
-dtb = d[dtb_off:dtb_off + dtb_size]
-assert kernel[:2] == b'\x1f\x8b', 'kernel is not gzip'
-assert rdtbo[:4] == b'\xd7\xb7\xab\x1e' and rdo_size < 4 * 1024 * 1024, 'invalid recovery dtbo'
-assert dtb[:4] == b'\xd0\x0d\xfe\xed', 'invalid dtb'
-os.makedirs(os.path.join(out, 'dtb'), exist_ok=True)
-with open(os.path.join(out, 'Image.gz'), 'wb') as f:
-    f.write(kernel)
-with open(os.path.join(out, 'dtbo.img'), 'wb') as f:
-    f.write(rdtbo)
-with open(os.path.join(out, 'dtb', 'davinci.dtb'), 'wb') as f:
-    f.write(dtb)
-print(f'  staged kernel {ks} bytes, recovery_dtbo {rdo_size} bytes, dtb {dtb_size} bytes')
-EOF
+    python3 "$HERE/update-kernel-from-pixelos.py" --allow-no-erofs --out-dir "$STAGE/prebuilt" "$RECOVERY_IMG"
 fi
 
 echo "== Committing staged files into repository"

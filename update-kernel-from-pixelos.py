@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Extract kernel, dtb, and recovery dtbo from a PixelOS davinci recovery.img."""
+"""Extract kernel, dtb, and recovery dtbo from a davinci boot/recovery.img."""
 
+import argparse
 import gzip
 import hashlib
 import io
@@ -14,12 +15,29 @@ def align(size: int, page_size: int) -> int:
     return ((size + page_size - 1) // page_size) * page_size
 
 
-def main() -> int:
-    if len(sys.argv) != 2:
-        print(f"Usage: {os.path.basename(sys.argv[0])} <path-to-pixelos-recovery.img>")
-        return 1
+def parse_args() -> argparse.Namespace:
+    repo_dir = os.path.dirname(os.path.abspath(__file__))
+    default_out = os.path.join(repo_dir, "prebuilt")
+    parser = argparse.ArgumentParser(
+        description="Extract kernel, dtb, and recovery dtbo from a davinci recovery.img."
+    )
+    parser.add_argument("recovery_img", help="Path to source recovery.img")
+    parser.add_argument(
+        "--out-dir",
+        default=default_out,
+        help=f"Output prebuilt directory (default: {default_out})",
+    )
+    parser.add_argument(
+        "--allow-no-erofs",
+        action="store_true",
+        help="Warn instead of failing if EROFS symbols are not found in the kernel",
+    )
+    return parser.parse_args()
 
-    src_path = sys.argv[1]
+
+def main() -> int:
+    args = parse_args()
+    src_path = args.recovery_img
     if not os.path.isfile(src_path):
         print(f"Error: file not found: {src_path}")
         return 1
@@ -91,8 +109,11 @@ def main() -> int:
     k_raw = gzip.GzipFile(fileobj=io.BytesIO(kernel)).read()
     has_erofs = (b"erofs_fill_super" in k_raw) or (b"erofs:" in k_raw)
     if not has_erofs:
-        print("Error: extracted kernel does not appear to include EROFS support")
-        return 1
+        if args.allow_no_erofs:
+            print("Warning: extracted kernel does not appear to include EROFS support")
+        else:
+            print("Error: extracted kernel does not appear to include EROFS support")
+            return 1
 
     m = re.search(rb"Linux version [^\x00\n]{10,160}", k_raw)
     kernel_ver = m.group(0).decode("utf-8", "replace") if m else "unknown"
@@ -108,8 +129,7 @@ def main() -> int:
         print(f"Error: invalid dtb magic {dtb[:4].hex()} (expected d00dfeed)")
         return 1
 
-    repo_dir = os.path.dirname(os.path.abspath(__file__))
-    prebuilt_dir = os.path.join(repo_dir, "prebuilt")
+    prebuilt_dir = os.path.abspath(args.out_dir)
     dtb_dir = os.path.join(prebuilt_dir, "dtb")
     os.makedirs(dtb_dir, exist_ok=True)
 
