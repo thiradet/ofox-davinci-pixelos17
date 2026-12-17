@@ -203,6 +203,50 @@ jobs:
             "$GITHUB_WORKSPACE/" \
             "$BUILD_DIR/orangefox/device/xiaomi/davinci/"
 
+      - name: Download latest official Magisk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request, zipfile
+
+          build_dir = os.environ["BUILD_DIR"]
+          out_path = os.path.join(build_dir, "Magisk.zip")
+          headers = {"User-Agent": "OrangeFox-Action-Builder"}
+          token = os.environ.get("GH_TOKEN", "")
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+
+          try:
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/topjohnwu/Magisk/releases/latest",
+                  headers=headers,
+              )
+              rel = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
+              asset = next(
+                  (a for a in rel.get("assets", []) if a["name"].startswith("Magisk-v") and a["name"].endswith(".apk")),
+                  None,
+              )
+              if not asset:
+                  raise RuntimeError("No Magisk-v*.apk asset found in latest release")
+
+              dl_req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "OrangeFox-Action-Builder"})
+              with urllib.request.urlopen(dl_req, timeout=60) as r, open(out_path, "wb") as f:
+                  f.write(r.read())
+
+              with zipfile.ZipFile(out_path) as z:
+                  names = set(z.namelist())
+                  if "META-INF/com/google/android/update-binary" not in names or "assets/util_functions.sh" not in names:
+                      raise RuntimeError("Downloaded Magisk file is missing expected flashable entries")
+
+              print(f"Downloaded {asset['name']} ({os.path.getsize(out_path)} bytes) -> {out_path}")
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as ef:
+                  ef.write(f"FOX_USE_SPECIFIC_MAGISK_ZIP={out_path}\n")
+          except Exception as e:
+              print(f"WARNING: Could not fetch latest Magisk ({e}); falling back to OrangeFox bundled Magisk.")
+          PY
+
       - name: Build OrangeFox recovery image
         shell: bash
         run: |
@@ -213,6 +257,9 @@ jobs:
           export FOX_VARIANT="${{ inputs.fox_variant }}"
           export OF_MAINTAINER="${{ inputs.maintainer }}"
           export USE_CCACHE=0
+          if [ -n "${FOX_USE_SPECIFIC_MAGISK_ZIP:-}" ] && [ -f "$FOX_USE_SPECIFIC_MAGISK_ZIP" ]; then
+            echo "Using custom Magisk zip: $FOX_USE_SPECIFIC_MAGISK_ZIP"
+          fi
 
           source build/envsetup.sh
           lunch twrp_davinci-bp2a-eng

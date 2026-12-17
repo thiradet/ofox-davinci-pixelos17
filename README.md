@@ -7,7 +7,7 @@ Device tree for building OrangeFox Recovery **R12.0** (`fox_16.0`) tailored for 
 - **Kernel / DTB / DTBO**: Extracted from PixelOS 17 (`4.14.357-openela-VantomKernel`) with EROFS, `BLK_INLINE_ENCRYPTION`, and `RD_LZMA` support.
 - **EROFS Dynamic Partitions**: Added `erofs` entries alongside `ext4` in `recovery/root/system/etc/twrp.flags` for `/system_root`, `/system_ext`, `/product`, `/vendor`, and `/odm` on `/dev/block/mapper/*`.
 - **Display Color Fix**: Set `TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888` in `BoardConfig.mk` (matches PixelOS 17 `ro.minui.pixel_format=RGBX_8888` and avoids red/blue channel swaps in `fox_16.0` DRM UI).
-- **Boot Cmdline & Language**: Added `androidboot.super_partition=system` and set default language to `en`.
+- **Language & Magisk Addon**: Set default language to `en`, and the GitHub Actions workflow automatically bundles the latest official `topjohnwu/Magisk` release via `FOX_USE_SPECIFIC_MAGISK_ZIP` (updating both `Magisk.zip` and the menu version label).
 - **Decryption & Format Data**: Uses Keymaster 4.1 (`wrappedkey_v0`, FBE v2, metadata encryption), `OF_USE_DMCTL := 1`, and `OF_USE_LZMA_COMPRESSION := 1`.
 
 ## Push to GitHub and Build via GitHub Actions
