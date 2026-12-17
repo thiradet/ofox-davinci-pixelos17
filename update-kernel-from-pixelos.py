@@ -2,6 +2,7 @@
 """Extract kernel, dtb, and recovery dtbo from a PixelOS davinci recovery.img."""
 
 import gzip
+import hashlib
 import io
 import os
 import re
@@ -50,6 +51,10 @@ def main() -> int:
     dtbo_size, dtbo_off, _hdr_size = struct.unpack("<IQI", data[1632:1648])
     dtb_size, _dtb_addr = struct.unpack("<IQ", data[1648:1660])
 
+    if k_size == 0 or dtbo_size == 0 or dtb_size == 0:
+        print(f"Error: missing section in header (kernel={k_size}, dtbo={dtbo_size}, dtb={dtb_size})")
+        return 1
+
     k_off = page_size
     r_off = k_off + align(k_size, page_size)
     s_off = r_off + align(r_size, page_size)
@@ -60,9 +65,24 @@ def main() -> int:
         print(f"Error: dtbo offset mismatch (header={dtbo_off}, calculated={calc_dtbo_off})")
         return 1
 
+    for name, off, sz in (
+        ("kernel", k_off, k_size),
+        ("ramdisk", r_off, r_size),
+        ("second", s_off, s_size),
+        ("dtbo", calc_dtbo_off, dtbo_size),
+        ("dtb", dtb_off, dtb_size),
+    ):
+        if off + sz > len(data):
+            print(f"Error: {name} section exceeds input image size ({off + sz} > {len(data)})")
+            return 1
+
     kernel = data[k_off : k_off + k_size]
     dtbo = data[calc_dtbo_off : calc_dtbo_off + dtbo_size]
     dtb = data[dtb_off : dtb_off + dtb_size]
+
+    if len(kernel) != k_size or len(dtbo) != dtbo_size or len(dtb) != dtb_size:
+        print("Error: extracted section sizes do not match header sizes")
+        return 1
 
     if kernel[:2] != b"\x1f\x8b":
         print(f"Error: expected gzip-compressed kernel (got magic {kernel[:4].hex()})")
@@ -93,22 +113,36 @@ def main() -> int:
     dtb_dir = os.path.join(prebuilt_dir, "dtb")
     os.makedirs(dtb_dir, exist_ok=True)
 
-    out_kernel = os.path.join(prebuilt_dir, "Image.gz")
-    out_dtb = os.path.join(dtb_dir, "davinci.dtb")
-    out_dtbo = os.path.join(prebuilt_dir, "dtbo.img")
+    outputs = [
+        (os.path.join(prebuilt_dir, "Image.gz"), kernel),
+        (os.path.join(dtb_dir, "davinci.dtb"), dtb),
+        (os.path.join(prebuilt_dir, "dtbo.img"), dtbo),
+    ]
 
-    with open(out_kernel, "wb") as f:
-        f.write(kernel)
-    with open(out_dtb, "wb") as f:
-        f.write(dtb)
-    with open(out_dtbo, "wb") as f:
-        f.write(dtbo)
+    # Stage all files to temporary paths first, then atomically replace on success
+    staged = []
+    try:
+        for dst, payload in outputs:
+            tmp = f"{dst}.tmp.{os.getpid()}"
+            with open(tmp, "wb") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+            staged.append((tmp, dst, payload))
+
+        for tmp, dst, _ in staged:
+            os.replace(tmp, dst)
+    except Exception:
+        for tmp, _, _ in staged:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        raise
 
     print(f"Kernel: {kernel_ver}")
     print(f"EROFS support detected: {has_erofs}")
-    print(f"Wrote {out_kernel} ({len(kernel)} bytes)")
-    print(f"Wrote {out_dtb} ({len(dtb)} bytes)")
-    print(f"Wrote {out_dtbo} ({len(dtbo)} bytes)")
+    for _, dst, payload in staged:
+        sha = hashlib.sha256(payload).hexdigest()
+        print(f"Wrote {dst} ({len(payload)} bytes, sha256={sha})")
     return 0
 
 

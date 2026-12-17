@@ -20,19 +20,46 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     name: Build OrangeFox for davinci (fox_16.0)
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    outputs:
+      build_tag: ${{ steps.prep_env.outputs.build_tag }}
+      artifact_name: ${{ steps.prep_env.outputs.artifact_name }}
+      fox_variant: ${{ steps.validate_inputs.outputs.fox_variant }}
 
     steps:
       - name: Checkout device tree
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate workflow inputs
+        id: validate_inputs
+        env:
+          INPUT_FOX_VARIANT: ${{ inputs.fox_variant }}
+          INPUT_MAINTAINER: ${{ inputs.maintainer }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_FOX_VARIANT" =~ ^[A-Za-z0-9._-]{1,40}$ ]]; then
+            echo "Error: fox_variant must match ^[A-Za-z0-9._-]{1,40}$"
+            exit 1
+          fi
+          if [[ ! "$INPUT_MAINTAINER" =~ ^[A-Za-z0-9._\ -]{1,64}$ ]]; then
+            echo "Error: maintainer must match ^[A-Za-z0-9._ -]{1,64}$"
+            exit 1
+          fi
+          echo "fox_variant=$INPUT_FOX_VARIANT" >> "$GITHUB_OUTPUT"
+          echo "maintainer=$INPUT_MAINTAINER" >> "$GITHUB_OUTPUT"
+          echo "VALIDATED_FOX_VARIANT=$INPUT_FOX_VARIANT" >> "$GITHUB_ENV"
+          echo "VALIDATED_MAINTAINER=$INPUT_MAINTAINER" >> "$GITHUB_ENV"
 
       - name: Free runner disk space and select build directory
+        id: prep_env
         run: |
           set -euo pipefail
           sudo rm -rf \
@@ -68,8 +95,13 @@ jobs:
           sudo mkdir -p "$BUILD_DIR"
           sudo chown -R "$(id -u):$(id -g)" "$BUILD_DIR"
 
+          build_tag="$(date +%Y%m%d-%H%M)"
+          artifact_name="OrangeFox-R12.0-davinci-${VALIDATED_FOX_VARIANT}-${build_tag}"
           echo "BUILD_DIR=$BUILD_DIR" >> "$GITHUB_ENV"
-          echo "BUILD_TAG=$(date +%Y%m%d-%H%M)" >> "$GITHUB_ENV"
+          echo "BUILD_TAG=$build_tag" >> "$GITHUB_ENV"
+          echo "ARTIFACT_NAME=$artifact_name" >> "$GITHUB_ENV"
+          echo "build_tag=$build_tag" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$artifact_name" >> "$GITHUB_OUTPUT"
           echo "Selected BUILD_DIR=$BUILD_DIR (root_avail=$root_avail, mnt_avail=$mnt_avail)"
 
       - name: Configure zram and swap for Soong
@@ -209,10 +241,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, urllib.request, zipfile
+          import hashlib, json, os, urllib.request, zipfile
 
           build_dir = os.environ["BUILD_DIR"]
           out_path = os.path.join(build_dir, "Magisk.zip")
+          env_path = os.environ["GITHUB_ENV"]
           headers = {"User-Agent": "OrangeFox-Action-Builder"}
           token = os.environ.get("GH_TOKEN", "")
           if token:
@@ -224,6 +257,7 @@ jobs:
                   headers=headers,
               )
               rel = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
+              tag = rel.get("tag_name", "unknown")
               asset = next(
                   (a for a in rel.get("assets", []) if a["name"].startswith("Magisk-v") and a["name"].endswith(".apk")),
                   None,
@@ -240,22 +274,33 @@ jobs:
                   if "META-INF/com/google/android/update-binary" not in names or "assets/util_functions.sh" not in names:
                       raise RuntimeError("Downloaded Magisk file is missing expected flashable entries")
 
-              print(f"Downloaded {asset['name']} ({os.path.getsize(out_path)} bytes) -> {out_path}")
-              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as ef:
+              sha = hashlib.sha256(open(out_path, "rb").read()).hexdigest()
+              print(f"Downloaded {asset['name']} ({os.path.getsize(out_path)} bytes, sha256={sha}) -> {out_path}")
+              with open(env_path, "a", encoding="utf-8") as ef:
                   ef.write(f"FOX_USE_SPECIFIC_MAGISK_ZIP={out_path}\n")
+                  ef.write("MAGISK_SOURCE=topjohnwu/Magisk\n")
+                  ef.write(f"MAGISK_TAG={tag}\n")
+                  ef.write(f"MAGISK_ASSET={asset['name']}\n")
+                  ef.write(f"MAGISK_DOWNLOAD_SHA256={sha}\n")
           except Exception as e:
               print(f"WARNING: Could not fetch latest Magisk ({e}); falling back to OrangeFox bundled Magisk.")
+              with open(env_path, "a", encoding="utf-8") as ef:
+                  ef.write("MAGISK_SOURCE=orangefox-bundled-fallback\n")
+                  ef.write("MAGISK_TAG=bundled\n")
+                  ef.write("MAGISK_ASSET=bundled\n")
+                  ef.write("MAGISK_DOWNLOAD_SHA256=none\n")
           PY
 
       - name: Build OrangeFox recovery image
         shell: bash
+        env:
+          FOX_VARIANT: ${{ env.VALIDATED_FOX_VARIANT }}
+          OF_MAINTAINER: ${{ env.VALIDATED_MAINTAINER }}
         run: |
           set -eo pipefail
           cd "$BUILD_DIR/orangefox"
           export ALLOW_MISSING_DEPENDENCIES=true
           export FOX_BUILD_DEVICE=davinci
-          export FOX_VARIANT="${{ inputs.fox_variant }}"
-          export OF_MAINTAINER="${{ inputs.maintainer }}"
           export USE_CCACHE=0
           if [ -n "${FOX_USE_SPECIFIC_MAGISK_ZIP:-}" ] && [ -f "$FOX_USE_SPECIFIC_MAGISK_ZIP" ]; then
             echo "Using custom Magisk zip: $FOX_USE_SPECIFIC_MAGISK_ZIP"
@@ -289,32 +334,157 @@ jobs:
             cp -v "$f" "$GITHUB_WORKSPACE/release_out/"
           done
 
-          cd "$GITHUB_WORKSPACE/release_out"
-          for img in *.img; do
-            sz=$(stat -c %s "$img")
-            echo "$img size: $sz bytes"
-            if [ "$sz" -gt 67108864 ]; then
-              echo "Error: $img exceeds 64 MiB recovery partition limit ($sz > 67108864)"
-              exit 1
-            fi
-          done
+          python3 - <<'PY'
+          import glob, hashlib, io, lzma, os, re, struct, subprocess, zipfile
 
-          sha256sum * > SHA256SUMS.txt
+          rel_dir = os.path.join(os.environ["GITHUB_WORKSPACE"], "release_out")
+          fox_root = os.path.join(os.environ["BUILD_DIR"], "orangefox")
+
+          def git_rev(path):
+              try:
+                  return subprocess.check_output(
+                      ["git", "-C", path, "rev-parse", "HEAD"],
+                      text=True,
+                      stderr=subprocess.DEVNULL,
+                  ).strip()
+              except Exception:
+                  return "unknown"
+
+          def align(sz, pg):
+              return ((sz + pg - 1) // pg) * pg
+
+          img_files = sorted(glob.glob(os.path.join(rel_dir, "*.img")))
+          zip_files = sorted(glob.glob(os.path.join(rel_dir, "*.zip")))
+          assert img_files, "No .img file found in release_out"
+
+          info_lines = [
+              f"device_tree_commit={os.environ.get('GITHUB_SHA', 'unknown')}",
+              f"manifest_commit={git_rev(os.path.join(fox_root, '.repo', 'manifests'))}",
+              f"bootable_recovery_commit={git_rev(os.path.join(fox_root, 'bootable', 'recovery'))}",
+              f"vendor_recovery_commit={git_rev(os.path.join(fox_root, 'vendor', 'recovery'))}",
+              f"fox_variant={os.environ.get('VALIDATED_FOX_VARIANT', '')}",
+              f"of_maintainer={os.environ.get('VALIDATED_MAINTAINER', '')}",
+              f"magisk_source={os.environ.get('MAGISK_SOURCE', 'unknown')}",
+              f"magisk_tag={os.environ.get('MAGISK_TAG', 'unknown')}",
+              f"magisk_asset={os.environ.get('MAGISK_ASSET', 'unknown')}",
+              f"magisk_download_sha256={os.environ.get('MAGISK_DOWNLOAD_SHA256', 'unknown')}",
+          ]
+
+          primary_img = img_files[0]
+          with open(primary_img, "rb") as f:
+              data = f.read()
+
+          img_size = len(data)
+          assert img_size <= 67108864, f"{primary_img} exceeds 64 MiB ({img_size} > 67108864)"
+          assert data[:8] == b"ANDROID!", "Missing ANDROID! magic"
+          k_size, _, r_size, _, s_size, _, _, pg, hdr_ver, os_ver = struct.unpack("<10I", data[8:48])
+          assert hdr_ver == 2 and pg == 4096, f"Unexpected header v{hdr_ver} page {pg}"
+          dtbo_size, dtbo_off, _ = struct.unpack("<IQI", data[1632:1648])
+          dtb_size, _ = struct.unpack("<IQ", data[1648:1660])
+
+          k_off = pg
+          r_off = k_off + align(k_size, pg)
+          calc_dtbo_off = r_off + align(r_size, pg) + align(s_size, pg)
+          dtb_off = calc_dtbo_off + align(dtbo_size, pg)
+
+          assert dtbo_off == calc_dtbo_off, f"dtbo_off mismatch {dtbo_off} != {calc_dtbo_off}"
+          assert data[k_off : k_off + 2] == b"\x1f\x8b", "Kernel is not gzip"
+          assert data[r_off : r_off + 5] == b"\x5d\x00\x00\x80\x00", "Ramdisk is not LZMA"
+          assert data[calc_dtbo_off : calc_dtbo_off + 4] == b"\xd7\xb7\xab\x1e", "Invalid DTBO magic"
+          assert data[dtb_off : dtb_off + 4] == b"\xd0\x0d\xfe\xed", "Invalid DTB magic"
+          has_avb = (data[-64:-60] == b"AVBf")
+          assert has_avb, "Missing AVBf footer at end of 64 MiB image"
+
+          cpio = lzma.decompress(data[r_off : r_off + r_size], format=lzma.FORMAT_ALONE)
+          assert cpio[:6] == b"070701", "Decompressed ramdisk is not newc CPIO"
+          ui_magisk_ver = "unknown"
+          pos = 0
+          while pos + 110 <= len(cpio):
+              if cpio[pos : pos + 6] != b"070701":
+                  break
+              ns = int(cpio[pos + 94 : pos + 102], 16)
+              fs = int(cpio[pos + 54 : pos + 62], 16)
+              fn = cpio[pos + 110 : pos + 110 + ns - 1].decode("utf-8", "replace")
+              ds = (pos + 110 + ns + 3) & ~3
+              fd = cpio[ds : ds + fs]
+              pos = (ds + fs + 3) & ~3
+              if fn == "TRAILER!!!":
+                  break
+              if fn == "twres/ui.xml":
+                  m = re.search(r'name="magisk_ver"\s+value="([^"]+)"', fd.decode("utf-8", "replace"))
+                  if m:
+                      ui_magisk_ver = m.group(1)
+
+          info_lines += [
+              f"img_file={os.path.basename(primary_img)}",
+              f"img_size={img_size}",
+              f"img_header_version={hdr_ver}",
+              f"img_kernel_size={k_size}",
+              f"img_ramdisk_lzma_size={r_size}",
+              f"img_dtbo_size={dtbo_size}",
+              f"img_dtb_size={dtb_size}",
+              f"img_avb_footer={has_avb}",
+              f"img_ui_magisk_ver={ui_magisk_ver}",
+          ]
+
+          if zip_files:
+              primary_zip = zip_files[0]
+              with zipfile.ZipFile(primary_zip) as z:
+                  zip_rec = z.read("recovery.img")
+                  assert zip_rec == data, "recovery.img inside ZIP does not match standalone IMG"
+                  info_lines.append("zip_recovery_matches_img=true")
+                  if "sdcard/Fox/FoxFiles/Magisk.zip" in z.namelist():
+                      mz_bytes = z.read("sdcard/Fox/FoxFiles/Magisk.zip")
+                      mz_sha = hashlib.sha256(mz_bytes).hexdigest()
+                      mz_ver = "unknown"
+                      with zipfile.ZipFile(io.BytesIO(mz_bytes)) as mz:
+                          for candidate in ("assets/util_functions.sh", "common/util_functions.sh"):
+                              if candidate in mz.namelist():
+                                  txt = mz.read(candidate).decode("utf-8", "replace")
+                                  m = re.search(r"MAGISK_VER=['\"]?([^'\"\r\n]+)", txt)
+                                  if m:
+                                      mz_ver = m.group(1)
+                                      break
+                      info_lines.append(f"zip_packaged_magisk_ver={mz_ver}")
+                      info_lines.append(f"zip_packaged_magisk_sha256={mz_sha}")
+
+          info_path = os.path.join(rel_dir, "BUILD_INFO.txt")
+          with open(info_path, "w", encoding="utf-8", newline="\n") as f:
+              f.write("\n".join(info_lines) + "\n")
+          print("=== BUILD_INFO.txt ===")
+          print("\n".join(info_lines))
+          PY
+
+          cd "$GITHUB_WORKSPACE/release_out"
+          sha256sum *.img *.zip BUILD_INFO.txt 2>/dev/null > SHA256SUMS.txt || sha256sum *.img BUILD_INFO.txt > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: OrangeFox-R12.0-davinci-${{ inputs.fox_variant }}-${{ env.BUILD_TAG }}
+          name: ${{ env.ARTIFACT_NAME }}
           path: release_out/*
           retention-days: 30
 
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: inputs.publish_release == true
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: release_out
+
       - name: Publish GitHub Release
-        if: inputs.publish_release == true
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: R12.0-davinci-${{ env.BUILD_TAG }}
-          name: OrangeFox R12.0 davinci (${{ inputs.fox_variant }} - ${{ env.BUILD_TAG }})
+          tag_name: R12.0-davinci-${{ needs.build.outputs.build_tag }}
+          name: OrangeFox R12.0 davinci (${{ needs.build.outputs.fox_variant }} - ${{ needs.build.outputs.build_tag }})
           files: release_out/*
           body: |
             OrangeFox R12.0 (fox_16.0) built for Xiaomi Mi 9T / Redmi K20 (davinci) on PixelOS 17.
