@@ -8,3 +8,4 @@
 *.dtb binary
 *.bin binary
 recovery/root/system/bin/* binary
+*.sh diff merge text eol=lf
